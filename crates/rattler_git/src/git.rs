@@ -925,7 +925,13 @@ impl GitRepository {
     /// Reads `.gitmodules`, finds entries with relative URLs (`./` or `../`),
     /// resolves them against `source_url`, and writes the absolute URL into
     /// the repo-level git config so that `git submodule update` uses it.
+    ///
+    /// Credentials are left out because the config stays on disk. Use
+    /// [`submodule_credentials_config`] to pass them to git.
     fn resolve_submodule_urls(&self, source_url: &Url) -> Result<(), GitError> {
+        let mut source_url = source_url.clone();
+        redact_credentials(&mut source_url);
+
         let gitmodules_path = self.path.join(".gitmodules");
         if !gitmodules_path.exists() {
             return Ok(());
@@ -959,7 +965,7 @@ impl GitRepository {
                 continue;
             }
 
-            let resolved = resolve_relative_url(source_url, submodule_url)?;
+            let resolved = resolve_relative_url(&source_url, submodule_url)?;
 
             // Write the resolved URL into the repo config (not .gitmodules).
             // `git submodule update --init` reads from the repo config,
@@ -1188,6 +1194,10 @@ impl GitCheckout {
             if lfs.smudges() {
                 options.lfs_filter.configure_git(&mut submodule_cmd);
             }
+            let credentials = submodule_credentials_config(source_url);
+            if let Some(config) = &credentials {
+                submodule_cmd.arg("-c").arg(config);
+            }
             submodule_cmd
                 .args(["-c", "protocol.file.allow=always"])
                 .arg("submodule")
@@ -1203,6 +1213,13 @@ impl GitCheckout {
                     GitError::OfflineSubmodule {
                         repository: self.repo.path.display().to_string(),
                     }
+                }
+                GitError::Command(args, stderr) => {
+                    let args = match &credentials {
+                        Some(config) => args.replace(config, "url.<redacted>"),
+                        None => args,
+                    };
+                    GitError::Command(args, stderr)
                 }
                 other => other,
             })?;
@@ -1589,6 +1606,22 @@ fn is_short_hash_of(rev: &str, oid: GitOid) -> bool {
         Some(truncated_long_hash) => truncated_long_hash.eq_ignore_ascii_case(rev),
         None => false,
     }
+}
+
+/// The git config that makes git use the credentials of `source_url` for all
+/// submodules on the same server, or `None` if it has no credentials.
+///
+/// Passed with `git -c`, this also applies to nested submodules, and git does
+/// not write the credentials to the config of the submodules.
+fn submodule_credentials_config(source_url: &Url) -> Option<String> {
+    let mut with_credentials = source_url.clone();
+    with_credentials.set_path("/");
+    with_credentials.set_query(None);
+    with_credentials.set_fragment(None);
+
+    let mut server = with_credentials.clone();
+    redact_credentials(&mut server);
+    (server != with_credentials).then(|| format!("url.{with_credentials}.insteadOf={server}"))
 }
 
 /// Resolve a relative submodule URL against a base URL.

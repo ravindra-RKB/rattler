@@ -242,7 +242,7 @@ impl GitSource {
         let copied = db.copy_to(
             actual_rev.into(),
             &checkout_path,
-            &self.git.repository,
+            remote.url(),
             &self.checkout_options,
         );
         let (db, actual_rev, short_id, checkout_path) = match copied {
@@ -269,7 +269,7 @@ impl GitSource {
                 db.copy_to(
                     rebuilt_rev,
                     &checkout_path,
-                    &self.git.repository,
+                    remote.url(),
                     &self.checkout_options,
                 )?;
 
