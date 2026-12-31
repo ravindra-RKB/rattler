@@ -669,6 +669,33 @@ impl LfsCheckout {
     fn skip_smudge_env(&self) -> &'static str {
         if self.smudges() { "0" } else { "1" }
     }
+
+    /// Passes the LFS filter to `command`, so that it does not depend on the
+    /// global config that `git lfs install` writes. Git also applies this to
+    /// submodules.
+    fn configure_filter(&self, command: &mut Command, filter: &LfsFilter) {
+        let config = if GIT_LFS.is_err() {
+            // The global config can still have the filter after git-lfs was
+            // uninstalled, and a required filter that is missing is an error.
+            [
+                "filter.lfs.smudge=",
+                "filter.lfs.process=",
+                "filter.lfs.required=false",
+            ]
+        } else if self.smudges() {
+            filter.configure_git(command);
+            [
+                "filter.lfs.smudge=git-lfs smudge -- %f",
+                "filter.lfs.process=git-lfs filter-process",
+                "filter.lfs.required=true",
+            ]
+        } else {
+            return;
+        };
+        for value in config {
+            command.arg("-c").arg(value);
+        }
+    }
 }
 
 /// A local clone of a remote repository's database. Multiple [`GitCheckout`]s
@@ -1141,23 +1168,12 @@ impl GitCheckout {
 
         let skip_smudge = lfs.skip_smudge_env();
 
-        // Perform the hard reset. Configure the filter explicitly when LFS is
-        // enabled so materialization does not depend on a prior global
-        // `git lfs install`.
+        // Perform the hard reset.
         let mut reset_cmd = Command::new(GIT.as_ref().map_err(Clone::clone)?);
         if let LfsCheckout::Smudge { pin: Some(url) } = lfs {
             reset_cmd.arg("-c").arg(format!("lfs.url={url}"));
         }
-        if lfs.smudges() && GIT_LFS.is_ok() {
-            options.lfs_filter.configure_git(&mut reset_cmd);
-            reset_cmd
-                .arg("-c")
-                .arg("filter.lfs.smudge=git-lfs smudge -- %f")
-                .arg("-c")
-                .arg("filter.lfs.process=git-lfs filter-process")
-                .arg("-c")
-                .arg("filter.lfs.required=true");
-        }
+        lfs.configure_filter(&mut reset_cmd, &options.lfs_filter);
         reset_cmd
             .arg("reset")
             .arg("--hard")
@@ -1185,9 +1201,7 @@ impl GitCheckout {
             // objects for submodules and git-lfs ignores `GIT_ALLOW_PROTOCOL`,
             // so the smudge filter is always skipped offline.
             let mut submodule_cmd = Command::new(GIT.as_ref().map_err(Clone::clone)?);
-            if lfs.smudges() {
-                options.lfs_filter.configure_git(&mut submodule_cmd);
-            }
+            lfs.configure_filter(&mut submodule_cmd, &options.lfs_filter);
             submodule_cmd
                 .args(["-c", "protocol.file.allow=always"])
                 .arg("submodule")
