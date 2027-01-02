@@ -1058,7 +1058,7 @@ mod resolvo {
 
     use rattler_conda_types::{
         MatchSpec, PackageRecord, ParseMatchSpecOptions, ParseStrictness, RepoDataRecord,
-        VersionWithSource,
+        RepodataRevision, VersionWithSource,
         package::{BuildString, DistArchiveIdentifier},
     };
     use rattler_repodata_gateway::sparse::{PackageFormatSelection, SparseRepoData};
@@ -1730,6 +1730,55 @@ mod resolvo {
         );
 
         insta::assert_snapshot!(result.unwrap_err());
+    }
+
+    /// A dependency with a name pattern only excludes the package that has it.
+    #[test]
+    fn test_name_pattern_in_dependency_url() {
+        use crate::helpers::PackageBuilder;
+
+        let url = "https://example.com/channel/noarch/b*-1.0-0.conda";
+        let records = vec![
+            PackageBuilder::new("foo").version("1.0").build(),
+            PackageBuilder::new("foo")
+                .version("2.0")
+                .depends([url])
+                .build(),
+        ];
+        let task = SolverTask {
+            specs: vec!["foo".parse().unwrap()],
+            ..SolverTask::from_iter([&records])
+        };
+
+        let result = rattler_solve::resolvo::Solver.solve(task).unwrap();
+        assert_eq!(result.records, records[..1]);
+    }
+
+    #[test]
+    fn test_name_patterns_are_unsupported() {
+        let options = ParseMatchSpecOptions::lenient()
+            .with_repodata_revision(RepodataRevision::V3)
+            .with_exact_names_only(false);
+        let parse = |spec| MatchSpec::from_str(spec, options).unwrap();
+        let records = vec![PackageBuilder::new("foo").build()];
+
+        for (spec, constraint) in [
+            ("fo*", "foo"),
+            ("^fo.$", "foo"),
+            ("foo[when=\"bar or fo*\"]", "foo"),
+            ("foo", "fo*"),
+        ] {
+            let task = SolverTask {
+                specs: vec![parse(spec)],
+                constraints: vec![parse(constraint)],
+                ..SolverTask::from_iter([&records])
+            };
+            let error = rattler_solve::resolvo::Solver.solve(task).unwrap_err();
+            assert!(
+                matches!(&error, SolveError::UnsupportedOperations(_)),
+                "{spec} {constraint}: {error}"
+            );
+        }
     }
 
     /// A test that checks that if two extras have conflicting dependencies the

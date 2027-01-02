@@ -1234,6 +1234,16 @@ mod tests {
     }
 
     #[test]
+    fn test_exact_names_only_applies_to_urls() {
+        let url = "https://example.com/channel/noarch/foo*-1.0-0.conda";
+        let options = ParseMatchSpecOptions::lenient().with_repodata_revision(RepodataRevision::V3);
+        for spec in [url.to_string(), format!("bar[when=\"{url}\"]")] {
+            assert!(MatchSpec::from_str(&spec, options).is_err(), "{spec}");
+            MatchSpec::from_str(&spec, options.with_exact_names_only(false)).unwrap();
+        }
+    }
+
+    #[test]
     fn test_allow_exact_names_only() {
         let err = MatchSpec::from_str("foo* >=12[license=MIT]", Strict).unwrap_err();
         assert_eq!(

@@ -837,35 +837,28 @@ fn strip_package_name(
 
     let rest = rest.trim();
 
-    let package_name = match PackageNameMatcher::from_str(trimmed_package_name)
-        .map_err(ParseMatchSpecError::InvalidPackageNameMatcher)?
-    {
-        PackageNameMatcher::Exact(name) => PackageNameMatcher::Exact(name),
-        PackageNameMatcher::Glob(glob) => {
-            if exact_names_only {
-                return Err(
-                    ParseMatchSpecError::OnlyExactPackageNameMatchersAllowedGlob(
-                        glob.as_str().to_string(),
-                    ),
-                );
-            } else {
-                PackageNameMatcher::Glob(glob)
-            }
-        }
-        PackageNameMatcher::Regex(regex) => {
-            if exact_names_only {
-                return Err(
-                    ParseMatchSpecError::OnlyExactPackageNameMatchersAllowedRegex(
-                        regex.as_str().to_string(),
-                    ),
-                );
-            } else {
-                PackageNameMatcher::Regex(regex)
-            }
-        }
-    };
+    let package_name = PackageNameMatcher::from_str(trimmed_package_name)
+        .map_err(ParseMatchSpecError::InvalidPackageNameMatcher)?;
+    if exact_names_only {
+        ensure_exact_name(&package_name)?;
+    }
 
     Ok((package_name, rest))
+}
+
+/// Returns an error if `name` is a glob or a regex.
+fn ensure_exact_name(name: &PackageNameMatcher) -> Result<(), ParseMatchSpecError> {
+    match name {
+        PackageNameMatcher::Exact(_) => Ok(()),
+        PackageNameMatcher::Glob(glob) => Err(
+            ParseMatchSpecError::OnlyExactPackageNameMatchersAllowedGlob(glob.as_str().to_string()),
+        ),
+        PackageNameMatcher::Regex(regex) => Err(
+            ParseMatchSpecError::OnlyExactPackageNameMatchersAllowedRegex(
+                regex.as_str().to_string(),
+            ),
+        ),
+    }
 }
 
 /// Splits a string into version and build constraints.
@@ -1136,6 +1129,10 @@ pub(crate) fn matchspec_parser(
         let name = archive.and_then(|a| PackageNameMatcher::from_str(&a.identifier.name).ok());
 
         if let Some(name) = name {
+            if options.exact_names_only() {
+                ensure_exact_name(&name)?;
+            }
+
             // Only set the 'url' and 'name' on nameless_match_spec to avoid miss parsing
             // information from the URL filename (e.g. when a version is provided in the url
             // that is not the actual version this might be a problem when solving).

@@ -41,6 +41,33 @@ mod version_index;
 
 type MatchSpecParseCache = HashMap<String, (Vec<VersionSetId>, Option<ConditionId>)>;
 
+/// Returns an error if the package name of `spec` is a glob or a regex.
+fn ensure_exact_name(spec: &MatchSpec) -> Result<(), SolveError> {
+    if spec.name.as_exact().is_some() {
+        return Ok(());
+    }
+    Err(SolveError::UnsupportedOperations(vec![format!(
+        "package name pattern '{}'",
+        spec.name
+    )]))
+}
+
+/// Like [`ensure_exact_name`], but also checks the condition of `spec`.
+fn ensure_exact_names(spec: &MatchSpec) -> Result<(), SolveError> {
+    fn check_condition(condition: &MatchSpecCondition) -> Result<(), SolveError> {
+        match condition {
+            MatchSpecCondition::MatchSpec(spec) => ensure_exact_name(spec),
+            MatchSpecCondition::And(left, right) | MatchSpecCondition::Or(left, right) => {
+                check_condition(left)?;
+                check_condition(right)
+            }
+        }
+    }
+
+    ensure_exact_name(spec)?;
+    spec.condition.as_ref().map_or(Ok(()), check_condition)
+}
+
 fn root_constraint_id(provider: &CondaDependencyProvider<'_>, spec: &MatchSpec) -> VersionSetId {
     let (PackageNameMatcher::Exact(name), mut spec) = spec.clone().into_nameless() else {
         unimplemented!("only exact package names are supported");
@@ -1424,6 +1451,13 @@ impl super::SolverImpl for Solver {
         for preference in &task.flag_preferences {
             let (FlagPreference::Prefer(matcher) | FlagPreference::Avoid(matcher)) = preference;
             validate_flag_matcher(matcher)?;
+        }
+
+        for spec in &task.specs {
+            ensure_exact_names(spec)?;
+        }
+        for constraint in &task.constraints {
+            ensure_exact_name(constraint)?;
         }
 
         let provider = CondaDependencyProvider::new(
