@@ -624,9 +624,9 @@ fn skip_json_value(input: &[u8]) -> IResult<&[u8], ()> {
         let (rest, _) = parse_json_string_content(rest)?;
         Ok((rest, ()))
     } else if rest.starts_with(b"[") {
-        skip_json_array(rest)
+        skip_json_container(rest, b'[', b']')
     } else if rest.starts_with(b"{") {
-        skip_json_object(rest)
+        skip_json_container(rest, b'{', b'}')
     } else if rest.starts_with(b"true") {
         Ok((&rest[4..], ()))
     } else if rest.starts_with(b"false") {
@@ -639,44 +639,25 @@ fn skip_json_value(input: &[u8]) -> IResult<&[u8], ()> {
     }
 }
 
-/// Skip JSON array
-fn skip_json_array(input: &[u8]) -> IResult<&[u8], ()> {
-    let mut input = input;
-    let (rest, _) = tag(&b"["[..]).parse(input)?;
-    input = rest;
-
-    let mut depth = 1;
-    while depth > 0 && !input.is_empty() {
-        if input.starts_with(b"[") {
-            depth += 1;
-            input = &input[1..];
-        } else if input.starts_with(b"]") {
-            depth -= 1;
-            input = &input[1..];
-        } else {
-            input = &input[1..];
+/// Skip a JSON array or object, which starts with `open` and ends with `close`.
+///
+/// Brackets inside strings do not count, e.g. `coreutils` has a file `bin/[`.
+fn skip_json_container(mut input: &[u8], open: u8, close: u8) -> IResult<&[u8], ()> {
+    let mut depth = 0;
+    while let Some(&byte) = input.first() {
+        if byte == b'"' {
+            (input, _) = parse_json_string_content(input)?;
+            continue;
         }
-    }
 
-    Ok((input, ()))
-}
-
-/// Skip JSON object
-fn skip_json_object(input: &[u8]) -> IResult<&[u8], ()> {
-    let mut input = input;
-    let (rest, _) = tag(&b"{"[..]).parse(input)?;
-    input = rest;
-
-    let mut depth = 1;
-    while depth > 0 && !input.is_empty() {
-        if input.starts_with(b"{") {
+        input = &input[1..];
+        if byte == open {
             depth += 1;
-            input = &input[1..];
-        } else if input.starts_with(b"}") {
+        } else if byte == close {
             depth -= 1;
-            input = &input[1..];
-        } else {
-            input = &input[1..];
+            if depth == 0 {
+                break;
+            }
         }
     }
 
@@ -784,6 +765,25 @@ mod tests {
 
         assert_eq!(result.name.as_source(), "stateful-missing");
         assert!(result.requested_specs.is_empty());
+    }
+
+    /// Conda writes `requested_specs` after `files`, so `files` is not the end.
+    #[rstest]
+    #[case::array(r#""files": ["bin/[", "bin/]]", "\"["]"#)]
+    #[case::object(r#""link": {"source": "/pkgs/{", "type": 1}"#)]
+    fn test_brackets_in_skipped_strings(#[case] field: &str) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file_path = temp_dir.path().join("coreutils-9.5-0.json");
+        let sha256 = "ab".repeat(32);
+        let json = format!(
+            r#"{{{field}, "noarch": "generic", "requested_spec": "coreutils", "sha256": "{sha256}"}}"#
+        );
+        fs::write(&file_path, json).unwrap();
+
+        let record = MinimalPrefixRecord::from_path(&file_path).unwrap();
+        assert_eq!(record.noarch, NoArchType::generic());
+        assert_eq!(record.requested_spec.as_deref(), Some("coreutils"));
+        assert_eq!(hex::encode(record.sha256.unwrap()), sha256);
     }
 
     #[test]
